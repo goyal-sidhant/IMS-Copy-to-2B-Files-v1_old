@@ -2,7 +2,7 @@
 """Validation functions for GST automation tool."""
 
 from pathlib import Path
-from typing import Tuple, List, Dict
+from typing import Tuple, List, Dict, Optional
 from collections import Counter
 
 from core.models import ValidationResult
@@ -89,7 +89,7 @@ class FileValidator:
             issues=issues
         )
     
-    def auto_detect_folder_info(self, folder_path: str) -> Tuple[str, str, int]:
+    def auto_detect_folder_info(self, folder_path: str) -> Tuple[Optional[str], Optional[str], Optional[int]]:
         """Auto-detect month, year, and client count from folder contents."""
         try:
             input_path = Path(folder_path)
