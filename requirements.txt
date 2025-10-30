@@ -1,0 +1,15 @@
+# Core dependencies
+openpyxl>=3.1.2
+pandas>=2.0.0
+matplotlib>=3.7.0
+
+# GUI dependencies
+tkinter  # Usually comes with Python
+
+# Optional for PyQt6 version (uncomment if needed)
+# PyQt6>=6.5.0
+
+# Development dependencies
+# pytest>=7.0.0
+# black>=23.0.0
+# mypy>=1.0.0
