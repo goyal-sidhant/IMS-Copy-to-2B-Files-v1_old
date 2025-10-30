@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(//d/OneDrive 2/OneDrive/Python/Combinational Sum/**)"
+    ],
+    "deny": [],
+    "ask": []
+  }
+}
