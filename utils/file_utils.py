@@ -52,8 +52,11 @@ def find_extra_files(input_path: Path, month: str, year: str) -> List[str]:
     for file in all_files:
         filename = file.stem
         
-        # Check if it's a valid GSTR2B file
-        is_gstr2b = filename.startswith("GSTR2B-") and check_file_month(filename, month, year)
+        # Check if it's a valid GSTR2B file — same parse guard as IMS below:
+        # a name processing can't parse must be surfaced, not silently dropped
+        is_gstr2b = (filename.startswith("GSTR2B-")
+                     and check_file_month(filename, month, year)
+                     and extract_client_info(filename, "GSTR2B") != (None, None))
 
         # Check if it's a valid ImsReco file — a name that doesn't parse would
         # be silently skipped by processing, so surface it as an extra file.

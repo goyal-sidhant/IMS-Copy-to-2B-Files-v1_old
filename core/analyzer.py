@@ -81,7 +81,19 @@ class DataAnalyzer:
                         # current-period data in file_processor.
                         if issue_type and str(issue_type) not in ('None', 'Created'):
                             error_patterns.append(str(issue_type))
-            
+
+            # Reports generated before the double-count fix counted Warning
+            # clients as both processed AND errors in the Summary sheet.
+            # Recompute the outcome counts from the per-client rows so old and
+            # new reports produce consistent (<=100%) rates.
+            if clients:
+                summary.files_processed = sum(
+                    1 for c in clients if c.issue_type in ('None', 'Warning'))
+                summary.files_created = sum(
+                    1 for c in clients if c.issue_type == 'Created')
+                summary.files_with_errors = sum(
+                    1 for c in clients if c.issue_type == 'Error')
+
             return ComparisonData(
                 month=month or '',
                 year=year or '',

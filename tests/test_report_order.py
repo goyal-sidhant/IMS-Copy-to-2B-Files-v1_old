@@ -63,6 +63,22 @@ def test_executive_growth_uses_chronologically_previous_period(tmp_path):
     assert labels["Client Growth (vs prev month)"] == "+5"
 
 
+def test_executive_current_period_is_the_processed_month(tmp_path):
+    """Even when a chronologically LATER report is selected for comparison,
+    the Executive Dashboard must treat the processed month (month_year) as
+    current — not whatever sorts last."""
+    wb = _make_report(tmp_path, [
+        _comparison_dict("May", "2025", 10),
+        _comparison_dict("Jul", "2025", 25),   # the current run (month_year)
+        _comparison_dict("Aug", "2025", 100),  # later comparison file
+    ])
+    sheet = wb["Executive Dashboard"]
+    labels = {sheet.cell(row=r, column=1).value: sheet.cell(row=r, column=2).value
+              for r in range(1, 15)}
+    assert labels["Current Period"] == "Jul 2025"
+    assert labels["Client Growth (vs prev month)"] == "+15"  # Jul(25) - May(10)
+
+
 def test_efficiency_rates_are_numeric(tmp_path):
     """Success/error rates must be numbers so the charts can plot them."""
     wb = _make_report(tmp_path, [

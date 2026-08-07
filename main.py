@@ -6,6 +6,12 @@ import argparse
 from config import ConfigManager
 from ui.ui_factory import UIFactory
 
+def sanitize_ui_choice(ui_type: str) -> str:
+    """Fall back to tkinter for unknown or unimplemented UI preferences."""
+    if ui_type in UIFactory.get_available_ui_types():
+        return ui_type
+    return "tkinter"
+
 def select_ui_type() -> str:
     """
     Select UI type based on command line arguments or saved preference.
@@ -41,10 +47,7 @@ def select_ui_type() -> str:
 
     # Return saved preference or default — an invalid/unimplemented saved
     # preference (e.g. hand-edited config) must not brick every launch
-    preference = config.ui_preference
-    if preference not in UIFactory.get_available_ui_types():
-        return "tkinter"
-    return preference
+    return sanitize_ui_choice(config.ui_preference)
 
 def show_ui_selection_dialog(config: ConfigManager) -> str:
     """
@@ -72,8 +75,9 @@ def show_ui_selection_dialog(config: ConfigManager) -> str:
     y = (root.winfo_screenheight() // 2) - (height // 2)
     root.geometry(f"{width}x{height}+{x}+{y}")
     
-    # Result variable
-    result = tk.StringVar(value=config.ui_preference)
+    # Result variable — sanitize the saved preference so a stale/invalid
+    # value can't be returned by closing the dialog or clicking OK unchanged
+    result = tk.StringVar(value=sanitize_ui_choice(config.ui_preference))
     
     # Create UI elements
     frame = ttk.Frame(root, padding=20)
@@ -124,8 +128,8 @@ def show_ui_selection_dialog(config: ConfigManager) -> str:
     
     # Run dialog
     root.mainloop()
-    
-    return result.get()
+
+    return sanitize_ui_choice(result.get())
 
 def main():
     """Main entry point for the application."""

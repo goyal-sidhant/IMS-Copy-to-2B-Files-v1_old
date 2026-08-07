@@ -65,6 +65,23 @@ class ReportGenerator:
         return (int(year) if year.isdigit() else 0,
                 month_to_number(data.get('month', '')))
 
+    @staticmethod
+    def _current_and_previous(report_data: ReportData) -> tuple:
+        """Return (current run entry, chronologically previous entry or None).
+
+        The current run is the entry matching report_data.month_year — after
+        the chronological sort it is NOT necessarily last, because the user
+        may have selected a later month's report for comparison.
+        """
+        data = report_data.comparison_data
+        idx = len(data) - 1
+        for i in range(len(data) - 1, -1, -1):
+            if data[i].get('period') == report_data.month_year:
+                idx = i
+                break
+        prev = data[idx - 1] if idx >= 1 else None
+        return data[idx], prev
+
     def _create_styles(self) -> Dict[str, Any]:
         """Create and return all styles used in the report."""
         return {
@@ -448,9 +465,9 @@ class ReportGenerator:
         exec_sheet = wb.create_sheet(SheetNames.EXECUTIVE_DASHBOARD)
         self._set_sheet_tab_color(exec_sheet, ExcelColors.TAB_ORANGE)
         
-        # Get latest and previous data
-        latest_data = report_data.comparison_data[-1]
-        prev_data = report_data.comparison_data[-2] if len(report_data.comparison_data) > 1 else {}
+        # Current run and the chronologically previous period
+        latest_data, prev_data = self._current_and_previous(report_data)
+        prev_data = prev_data or {}
         
         # Calculate correct success rate
         latest_total_clients = len(latest_data.get('clients', []))
@@ -492,9 +509,8 @@ class ReportGenerator:
         action_sheet = wb.create_sheet(SheetNames.ACTION_ITEMS)
         self._set_sheet_tab_color(action_sheet, ExcelColors.TAB_ORANGE)
         
-        # Get latest and previous data
-        latest_data = report_data.comparison_data[-1]
-        prev_data = report_data.comparison_data[-2] if len(report_data.comparison_data) > 1 else None
+        # Current run and the chronologically previous period
+        latest_data, prev_data = self._current_and_previous(report_data)
         
         # Convert to proper format for analyzer
         from core.models import ComparisonData, SummaryData
