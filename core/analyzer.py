@@ -8,6 +8,7 @@ from openpyxl import load_workbook
 
 from core.models import ComparisonData, EfficiencyMetrics, SummaryData
 from utils.file_utils import extract_month_year_from_report
+from utils.date_utils import month_to_number
 
 class DataAnalyzer:
     """Handles data analysis and comparison operations."""
@@ -76,7 +77,9 @@ class DataAnalyzer:
                             issue_type=str(issue_type) if issue_type else 'None'
                         ))
                         
-                        if issue_type and str(issue_type) != 'None':
+                        # 'Created' is a success outcome — same filter as the
+                        # current-period data in file_processor.
+                        if issue_type and str(issue_type) not in ('None', 'Created'):
                             error_patterns.append(str(issue_type))
             
             return ComparisonData(
@@ -198,7 +201,11 @@ class DataAnalyzer:
     
     def calculate_trends(self, comparison_data: List[ComparisonData]) -> Dict[str, List[Any]]:
         """Calculate trends across periods."""
-        sorted_data = sorted(comparison_data, key=lambda x: (x.year, x.month))
+        sorted_data = sorted(
+            comparison_data,
+            key=lambda x: (int(x.year) if str(x.year).isdigit() else 0,
+                           month_to_number(x.month))
+        )
         
         periods = []
         gstr2b_counts = []

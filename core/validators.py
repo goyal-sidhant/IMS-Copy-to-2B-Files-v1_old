@@ -50,14 +50,14 @@ class FileValidator:
         issues = []
         warnings = []
         
-        # Check file counts
-        try:
+        # Check file counts only when the user actually provided a total
+        if total_clients > 0:
             expected_count = total_clients - not_generated
-            
-            if len(gstr_clients) != expected_count:
+
+            if expected_count < 0:
+                issues.append("Not Generated count cannot exceed Total Clients")
+            elif len(gstr_clients) != expected_count:
                 issues.append(f"Expected {expected_count} GSTR-2B files, found {len(gstr_clients)}")
-        except ValueError:
-            issues.append("Invalid client count values")
         
         # Check for clients with only IMS files
         ims_only = ims_clients - gstr_clients

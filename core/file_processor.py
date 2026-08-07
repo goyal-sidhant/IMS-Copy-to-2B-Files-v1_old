@@ -3,6 +3,7 @@
 
 import shutil
 import datetime
+import threading
 from pathlib import Path
 from typing import List, Dict, Callable, Optional, Tuple, Any
 
@@ -33,7 +34,8 @@ class FileProcessor:
     def process_files(self, input_path: str, month: str, year: str,
                      total_clients: int = 0, not_generated: int = 0,
                      comparison_files: List[str] = None,
-                     progress_callback: Callable = None) -> ProcessingResult:
+                     progress_callback: Callable = None,
+                     cancel_event: Optional[threading.Event] = None) -> ProcessingResult:
         """Main processing function."""
         try:
             input_path = Path(input_path)
@@ -74,12 +76,7 @@ class FileProcessor:
             
             # Organize files by client
             gstr_client_files = organize_files_by_client(all_gstr2b_files, "GSTR2B")
-            ims_client_files = {}
-            for f in all_ims_files:
-                client_name, state = extract_client_info(f.stem, "IMS")
-                if client_name and state:
-                    key = f"{client_name}-{state}"
-                    ims_client_files[key] = f
+            ims_client_files = self._organize_ims_files(all_ims_files)
             
             # Get all unique clients
             all_clients = get_unique_clients(gstr_client_files, ims_client_files)
@@ -95,6 +92,13 @@ class FileProcessor:
             total_operations = len(all_clients)
             
             for i, client_key in enumerate(sorted(all_clients)):
+                if cancel_event is not None and cancel_event.is_set():
+                    return ProcessingResult(
+                        success=False,
+                        message="Processing cancelled by user",
+                        error_code="cancelled"
+                    )
+
                 # Update progress
                 if progress_callback:
                     progress_callback(i + 1, total_operations, f"Processing: {client_key}")
@@ -111,8 +115,15 @@ class FileProcessor:
                 # Add to report
                 report_data.append(client_result)
             
+            if cancel_event is not None and cancel_event.is_set():
+                return ProcessingResult(
+                    success=False,
+                    message="Processing cancelled by user",
+                    error_code="cancelled"
+                )
+
             # Parse comparison files
-            comparison_data = self._parse_comparison_files(comparison_files)
+            comparison_data, failed_comparison_files = self._parse_comparison_files(comparison_files)
             
             # Add current month data
             current_comparison = self._create_current_comparison_data(
@@ -138,7 +149,8 @@ class FileProcessor:
                 details={
                     'summary': summary_data,
                     'report_path': report_path,
-                    'comparison_periods': len(comparison_data)
+                    'comparison_periods': len(comparison_data),
+                    'failed_comparison_files': failed_comparison_files
                 }
             )
             
@@ -156,7 +168,9 @@ class FileProcessor:
                               month: str, year: str, 
                               template_file: Optional[Path]) -> ClientInfo:
         """Process a single client's files."""
-        client_name, state = client_key.split("-", 1)
+        # State never contains '-', but client names can (e.g. "A-One Traders"),
+        # so split from the right.
+        client_name, state = client_key.rsplit("-", 1)
         has_gstr = client_key in gstr_client_files
         has_ims = client_key in ims_client_files
         
@@ -229,22 +243,37 @@ class FileProcessor:
             summary.files_processed += 1
         elif client.issue_type == StatusType.CREATED.value:
             summary.files_created += 1
-        elif client.issue_type in [StatusType.ERROR.value, StatusType.WARNING.value]:
+        elif client.issue_type == StatusType.WARNING.value:
+            # Warning files (GSTR-2B without IMS) are copied, hence processed —
+            # counting them as errors too would push success+error rates past 100%.
+            summary.files_processed += 1
+        elif client.issue_type == StatusType.ERROR.value:
             summary.files_with_errors += 1
-            if client.issue_type == StatusType.WARNING.value:
-                summary.files_processed += 1  # Warning files are still processed
     
-    def _parse_comparison_files(self, comparison_files: List[str]) -> List[ComparisonData]:
-        """Parse comparison files if provided."""
+    def _organize_ims_files(self, all_ims_files: List[Path]) -> Dict[str, Path]:
+        """Map client key to IMS file, resolving duplicates like GSTR-2B files
+        (prefer the re-downloaded '(N)' copy over the original)."""
+        ims_lists = organize_files_by_client(all_ims_files, "IMS")
+        return {key: get_best_file(files) for key, files in ims_lists.items()}
+
+    def _parse_comparison_files(self, comparison_files: List[str]) -> Tuple[List[ComparisonData], List[str]]:
+        """Parse comparison files if provided.
+
+        Returns the parsed data plus the names of files that could not be
+        parsed, so the UI can tell the user instead of silently dropping them.
+        """
         comparison_data = []
-        
+        failed_files = []
+
         if comparison_files:
             for file_path in comparison_files:
                 data = self.analyzer.parse_historical_report(Path(file_path))
                 if data:
                     comparison_data.append(data)
-        
-        return comparison_data
+                else:
+                    failed_files.append(Path(file_path).name)
+
+        return comparison_data, failed_files
     
     def _create_current_comparison_data(self, month: str, year: str, 
                                        summary: SummaryData,

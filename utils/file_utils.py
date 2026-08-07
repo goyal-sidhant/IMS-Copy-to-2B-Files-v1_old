@@ -54,9 +54,11 @@ def find_extra_files(input_path: Path, month: str, year: str) -> List[str]:
         
         # Check if it's a valid GSTR2B file
         is_gstr2b = filename.startswith("GSTR2B-") and check_file_month(filename, month, year)
-        
-        # Check if it's a valid ImsReco file
-        is_ims = filename.startswith("ImsReco-")
+
+        # Check if it's a valid ImsReco file — a name that doesn't parse would
+        # be silently skipped by processing, so surface it as an extra file.
+        is_ims = (filename.startswith("ImsReco-")
+                  and extract_client_info(filename, "IMS") != (None, None))
         
         # If it's neither, it's an extra file
         if not is_gstr2b and not is_ims:

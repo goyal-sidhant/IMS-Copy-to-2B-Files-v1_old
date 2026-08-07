@@ -182,9 +182,10 @@ class ChartGenerator:
         chart2.y_axis.title = "Number of Clients"
         chart2.x_axis.title = "Period"
         
-        # Use last 6 data points for trend
-        sorted_data = sorted(comparison_data, key=lambda x: (x.get('year', ''), x.get('month', '')))
-        recent_data = sorted_data[-6:] if len(sorted_data) >= 6 else sorted_data
+        # comparison_data arrives sorted chronologically (report_generator sorts
+        # it once in create_detailed_report), so the last 6 entries really are
+        # the most recent 6 periods.
+        recent_data = comparison_data[-6:] if len(comparison_data) >= 6 else comparison_data
         trend_start_row = kpi_start_row + 6
         
         sheet.cell(row=trend_start_row, column=1, value="Period")

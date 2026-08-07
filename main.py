@@ -38,9 +38,13 @@ def select_ui_type() -> str:
     # If select-ui flag is set, show selection dialog
     if args.select_ui:
         return show_ui_selection_dialog(config)
-    
-    # Return saved preference or default
-    return config.ui_preference
+
+    # Return saved preference or default — an invalid/unimplemented saved
+    # preference (e.g. hand-edited config) must not brick every launch
+    preference = config.ui_preference
+    if preference not in UIFactory.get_available_ui_types():
+        return "tkinter"
+    return preference
 
 def show_ui_selection_dialog(config: ConfigManager) -> str:
     """
@@ -139,7 +143,19 @@ def main():
         app.run()
         
     except Exception as e:
-        print(f"Error starting application: {e}")
+        # print() is invisible when launched via pythonw/shortcut — show a
+        # dialog so startup failures aren't silent
+        error_message = f"Error starting application: {e}"
+        try:
+            import tkinter as tk
+            from tkinter import messagebox
+            hidden_root = tk.Tk()
+            hidden_root.withdraw()
+            messagebox.showerror("GST Processing Tool - Startup Error", error_message)
+            hidden_root.destroy()
+        except Exception:
+            pass
+        print(error_message)
         sys.exit(1)
 
 if __name__ == "__main__":

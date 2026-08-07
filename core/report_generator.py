@@ -14,6 +14,7 @@ from core.chart_generator import ChartGenerator
 from core.validators import FileValidator
 from core.analyzer import DataAnalyzer
 from utils.constants import ExcelColors, SheetNames
+from utils.date_utils import month_to_number
 
 class ReportGenerator:
     """Handles Excel report generation."""
@@ -27,7 +28,12 @@ class ReportGenerator:
         """Create a detailed Excel report with multiple sheets, formatting, and comparative analysis."""
         # Create workbook
         wb = Workbook()
-        
+
+        # Sort comparison periods chronologically once, so every sheet below
+        # (trends, dashboards, client journey) sees months in real order and
+        # [-1]/[-2] mean latest/previous period.
+        report_data.comparison_data.sort(key=self._period_sort_key)
+
         # Define styles
         styles = self._create_styles()
         
@@ -52,6 +58,13 @@ class ReportGenerator:
         # Save workbook
         wb.save(report_path)
     
+    @staticmethod
+    def _period_sort_key(data: Dict[str, Any]) -> tuple:
+        """Chronological sort key for a comparison-data dict."""
+        year = str(data.get('year', '') or '')
+        return (int(year) if year.isdigit() else 0,
+                month_to_number(data.get('month', '')))
+
     def _create_styles(self) -> Dict[str, Any]:
         """Create and return all styles used in the report."""
         return {
@@ -217,10 +230,9 @@ class ReportGenerator:
         trends_sheet = wb.create_sheet(SheetNames.MONTHLY_TRENDS)
         self._set_sheet_tab_color(trends_sheet, ExcelColors.TAB_GREEN)
         
-        # Sort comparison data by period
-        sorted_data = sorted(report_data.comparison_data, 
-                           key=lambda x: (x.get('year', ''), x.get('month', '')))
-        
+        # comparison_data is already sorted chronologically in create_detailed_report
+        sorted_data = report_data.comparison_data
+
         # Create trends table
         trend_headers = ["Period", "Clients with GSTR-2B", "Clients with IMS", 
                         "Files Processed", "Files Created", "Errors", "Growth %"]
@@ -347,12 +359,15 @@ class ReportGenerator:
             cell.fill = styles['header_fill']
             cell.font = styles['header_font']
         
-        # Data
+        # Data — rates are written as numbers (with a % display format) so the
+        # charts referencing these columns can actually plot them.
         for row, data in enumerate(efficiency_data, 2):
             efficiency_sheet.cell(row=row, column=1, value=data.period)
             efficiency_sheet.cell(row=row, column=2, value=data.total_clients)
-            efficiency_sheet.cell(row=row, column=3, value=f"{data.success_rate:.1f}%")
-            efficiency_sheet.cell(row=row, column=4, value=f"{data.error_rate:.1f}%")
+            success_cell = efficiency_sheet.cell(row=row, column=3, value=round(data.success_rate, 1))
+            success_cell.number_format = '0.0"%"'
+            error_cell = efficiency_sheet.cell(row=row, column=4, value=round(data.error_rate, 1))
+            error_cell.number_format = '0.0"%"'
             efficiency_sheet.cell(row=row, column=5, value=data.successfully_completed)
         
         # Adjust column widths

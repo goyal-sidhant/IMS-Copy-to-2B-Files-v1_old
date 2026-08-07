@@ -1,20 +1,24 @@
 # ui/base_ui.py
 """Abstract base class for UI implementations."""
 
+import threading
 from abc import ABC, abstractmethod
 from typing import Optional, List, Tuple, Callable
 from pathlib import Path
 
 from core.file_processor import FileProcessor
 from config import ConfigManager
+from utils.constants import MAX_COMPARISON_FILES
 
 class BaseUI(ABC):
     """Abstract base class for UI implementations."""
-    
+
     def __init__(self):
         self.processor = FileProcessor()
         self.config = ConfigManager()
         self.comparison_files: List[str] = []
+        self._processing = False
+        self._cancel_event: Optional[threading.Event] = None
         
     @abstractmethod
     def create_main_window(self) -> None:
@@ -71,7 +75,25 @@ class BaseUI(ABC):
     def set_input_values(self, values: dict) -> None:
         """Set input values in UI."""
         pass
-    
+
+    def run_async(self, work: Callable, on_done: Callable) -> None:
+        """Run `work` and deliver (result, error) to `on_done`.
+
+        Default implementation is synchronous; UI implementations override
+        this to run `work` on a worker thread and deliver `on_done` on the
+        UI thread, keeping the window responsive.
+        """
+        try:
+            result = work()
+        except Exception as e:
+            on_done(None, e)
+        else:
+            on_done(result, None)
+
+    def set_processing_state(self, processing: bool) -> None:
+        """Enable/disable controls while processing. UI implementations override."""
+        pass
+
     def validate_inputs(self) -> Tuple[bool, str]:
         """Validate user inputs before processing."""
         values = self.get_input_values()
@@ -94,16 +116,20 @@ class BaseUI(ABC):
     
     def process_files(self) -> None:
         """Main processing function called from UI."""
+        if self._processing:
+            # Re-entrant call (e.g. double click on the Process button)
+            return
+
         try:
             # Validate inputs
             is_valid, error_msg = self.validate_inputs()
             if not is_valid:
                 self.show_error("Validation Error", error_msg)
                 return
-            
+
             # Get values
             values = self.get_input_values()
-            
+
             # Validate and preview files
             validation_result = self.processor.validate_and_preview(
                 values['input_folder'],
@@ -112,55 +138,82 @@ class BaseUI(ABC):
                 int(values['total_clients']) if values['total_clients'] else 0,
                 int(values['not_generated']) if values['not_generated'] else 0
             )
-            
+
             if not validation_result.is_valid:
                 self.show_error("Validation Error", validation_result.error_message)
                 return
-            
+
             # Show preview
             preview_text = self._format_preview(validation_result)
-            
+
             if validation_result.warnings:
                 if not self.ask_question("File Preview & Validation", preview_text):
                     return
             else:
                 self.show_info("File Preview", preview_text)
-            
-            # Process files
-            result = self.processor.process_files(
-                values['input_folder'],
-                values['month'],
-                values['year'],
-                int(values['total_clients']) if values['total_clients'] else 0,
-                int(values['not_generated']) if values['not_generated'] else 0,
-                self.comparison_files,
-                self.show_progress
-            )
-            
-            if result.success:
-                # Save configuration
-                self.config.update({
-                    'last_folder': values['input_folder'],
-                    'last_month': values['month'],
-                    'last_year': values['year'],
-                    'total_clients': values['total_clients'],
-                    'not_generated': values['not_generated'],
-                    'last_comparison_files': self.comparison_files
-                })
-                self.config.save()
-                
-                # Show completion message
-                summary = result.details.get('summary')
-                message = self._format_completion_message(result, summary)
-                self.show_info("Processing Complete", message)
-                
-                # Open output folder
-                self._open_output_folder(result.output_path)
-            else:
-                self.show_error("Processing Error", result.message)
-                
+
+            # Process files on a worker (UI implementations run this off the
+            # UI thread so the window stays responsive)
+            self._processing = True
+            self._cancel_event = threading.Event()
+            self.set_processing_state(True)
+
+            cancel_event = self._cancel_event
+
+            def work():
+                return self.processor.process_files(
+                    values['input_folder'],
+                    values['month'],
+                    values['year'],
+                    int(values['total_clients']) if values['total_clients'] else 0,
+                    int(values['not_generated']) if values['not_generated'] else 0,
+                    self.comparison_files,
+                    self.show_progress,
+                    cancel_event
+                )
+
+            self._saved_values = values
+            self.run_async(work, self._on_processing_done)
+
         except Exception as e:
+            self._processing = False
+            self.set_processing_state(False)
             self.show_error("Unexpected Error", f"An unexpected error occurred:\n\n{str(e)}")
+
+    def _on_processing_done(self, result, error) -> None:
+        """Handle processing completion on the UI thread."""
+        self._processing = False
+        self._cancel_event = None
+        self.set_processing_state(False)
+
+        if error is not None:
+            self.show_error("Unexpected Error", f"An unexpected error occurred:\n\n{str(error)}")
+            return
+
+        if result.success:
+            values = getattr(self, '_saved_values', self.get_input_values())
+            # Save configuration
+            self.config.update({
+                'last_folder': values['input_folder'],
+                'last_month': values['month'],
+                'last_year': values['year'],
+                'total_clients': values['total_clients'],
+                'not_generated': values['not_generated'],
+                'last_comparison_files': self.comparison_files
+            })
+            self.config.save()
+
+            # Show completion message
+            summary = result.details.get('summary')
+            message = self._format_completion_message(result, summary)
+            self.show_info("Processing Complete", message)
+
+            # Open output folder
+            self._open_output_folder(result.output_path)
+        elif result.error_code == "cancelled":
+            self.show_warning("Processing Cancelled", result.message)
+        else:
+            self.show_error("Processing Error", result.message)
     
     def _format_preview(self, validation_result) -> str:
         """Format validation result for preview display."""
@@ -192,6 +245,14 @@ class BaseUI(ABC):
         msg += f"• Files with errors: {summary.files_with_errors}\n"
         msg += f"• Extra files found: {summary.extra_files_count}\n"
         msg += f"• Comparison periods: {result.details.get('comparison_periods', 0)}\n\n"
+
+        failed_comparisons = result.details.get('failed_comparison_files') or []
+        if failed_comparisons:
+            msg += "⚠️ These comparison reports could not be read and were skipped:\n"
+            for name in failed_comparisons:
+                msg += f"  - {name}\n"
+            msg += "\n"
+
         msg += f"Output folder: {result.output_path}\n"
         msg += f"Report: {result.details.get('report_path', 'N/A')}"
         return msg
@@ -243,11 +304,13 @@ class BaseUI(ABC):
         )
         
         if files:
-            # Limit to 12 files maximum
-            if len(files) > 12:
-                self.show_warning("Too Many Files", 
-                                "Maximum 12 files allowed. Using first 12 files.")
-                files = files[:12]
+            if len(files) > MAX_COMPARISON_FILES:
+                self.show_warning(
+                    "Too Many Files",
+                    f"Maximum {MAX_COMPARISON_FILES} files allowed. "
+                    f"Using first {MAX_COMPARISON_FILES} files."
+                )
+                files = files[:MAX_COMPARISON_FILES]
             
             self.comparison_files = files
             

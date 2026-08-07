@@ -9,8 +9,12 @@ from utils.constants import CONFIG_FILE
 
 class ConfigManager:
     """Manages application configuration."""
-    
-    def __init__(self, config_file: str = CONFIG_FILE):
+
+    def __init__(self, config_file: str = None):
+        if config_file is None:
+            # Anchor to the app folder so launching from a different working
+            # directory doesn't lose settings or scatter stray config files.
+            config_file = str(Path(__file__).resolve().parent / CONFIG_FILE)
         self.config_file = config_file
         self._config = self.load()
     

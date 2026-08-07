@@ -37,18 +37,16 @@ class ExcelHandler:
             if row in source_sheet.row_dimensions:
                 target_sheet.row_dimensions[row].height = source_sheet.row_dimensions[row].height
         
-        # Copy merged cells
-        for merged_cell_range in source_sheet.merged_cells.ranges:
-            target_sheet.merge_cells(str(merged_cell_range))
-        
-        # Copy cell by cell including values, styles, and formatting
+        # Copy cell by cell including values, styles, and formatting.
+        # This must happen BEFORE merging: once a range is merged, its covered
+        # cells become read-only MergedCell objects and assigning .value raises.
         for row in source_sheet.rows:
             for cell in row:
                 new_cell = target_sheet.cell(row=cell.row, column=cell.column)
-                
+
                 # Copy value
                 new_cell.value = cell.value
-                
+
                 # Copy style
                 if cell.has_style:
                     new_cell.font = copy(cell.font)
@@ -57,7 +55,11 @@ class ExcelHandler:
                     new_cell.number_format = cell.number_format
                     new_cell.protection = copy(cell.protection)
                     new_cell.alignment = copy(cell.alignment)
-        
+
+        # Copy merged cells (after values/styles are in place)
+        for merged_cell_range in source_sheet.merged_cells.ranges:
+            target_sheet.merge_cells(str(merged_cell_range))
+
         return target_sheet
     
     def is_cell_in_merged_range(self, sheet, row: int, col: int) -> Tuple[bool, int, int]:
@@ -99,7 +101,17 @@ class ExcelHandler:
             
             # Load IMS file
             ims_wb = load_workbook(ims_file)
-            
+
+            # Without an IMS sheet there is nothing to transplant — and when a
+            # template is used, skipping this check would silently keep the
+            # template client's IMS sheet in the new file.
+            if "IMS" not in ims_wb.sheetnames:
+                return ProcessingResult(
+                    success=False,
+                    message="IMS sheet not found in IMS Reco file",
+                    error_code="ims_sheet_missing"
+                )
+
             if template_file and template_file.exists():
                 # Use existing GSTR-2B file as template
                 new_wb = load_workbook(template_file)
@@ -139,9 +151,8 @@ class ExcelHandler:
                 for col, header in enumerate(headers, 1):
                     gstr_sheet.cell(row=1, column=col, value=header)
             
-            # Copy IMS sheet if it exists
-            if "IMS" in ims_wb.sheetnames:
-                self.copy_sheet_with_formatting(ims_wb, "IMS", new_wb, "IMS")
+            # Copy IMS sheet (presence verified above)
+            self.copy_sheet_with_formatting(ims_wb, "IMS", new_wb, "IMS")
             
             # Populate Overview sheet with proper data
             self._populate_overview_sheet(new_wb, ims_wb, client_name, month, year)
@@ -180,10 +191,10 @@ class ExcelHandler:
                 if ims_overview.cell(row=5, column=3).value:
                     client_name_display = str(ims_overview.cell(row=5, column=3).value)
                 
-                # Get GSTIN from C7 of IMS Overview  
+                # Get GSTIN from C7 of IMS Overview
                 if ims_overview.cell(row=7, column=3).value:
                     client_gstin = str(ims_overview.cell(row=7, column=3).value)
-            except:
+            except Exception:
                 pass
         
         # If no client data found from IMS, use extracted client name from filename
@@ -210,8 +221,9 @@ class ExcelHandler:
             current_datetime = datetime.datetime.now().strftime("%d/%m/%Y %I:%M:%S %p")
             overview_sheet.cell(row=9, column=3, value=current_datetime)
             
-        except Exception as e:
-            # If there's any issue with Overview sheet population, continue anyway
+        except Exception:
+            # Overview is cosmetic metadata — a failed write here should not
+            # fail the whole file creation.
             pass
     
     def merge_ims_into_gstr2b(self, gstr_file: Path, ims_file: Path, output_file: Path) -> ProcessingResult:

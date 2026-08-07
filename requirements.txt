@@ -1,15 +1,10 @@
 # Core dependencies
 openpyxl>=3.1.2
-pandas>=2.0.0
-matplotlib>=3.7.0
 
-# GUI dependencies
-tkinter  # Usually comes with Python
+# tkinter is part of the Python standard library (no pip install needed)
 
 # Optional for PyQt6 version (uncomment if needed)
 # PyQt6>=6.5.0
 
 # Development dependencies
-# pytest>=7.0.0
-# black>=23.0.0
-# mypy>=1.0.0
+pytest>=7.0.0

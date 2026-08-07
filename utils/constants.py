@@ -11,8 +11,9 @@ IMS_PATTERN = r'ImsReco-(.+)-([^-]+)-'
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 FINANCIAL_YEAR_MONTHS = ["Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar"]
 
-# Years range
-YEARS_RANGE = range(2020, 2030)
+# Years range — extends automatically so the dropdown never runs out
+import datetime as _datetime
+YEARS_RANGE = range(2020, _datetime.date.today().year + 2)
 
 # Excel column widths
 DEFAULT_COLUMN_WIDTH = 15
