@@ -72,6 +72,8 @@ def _make_minimal_input_folder(folder: Path) -> None:
 
 def test_cancel_event_aborts_processing(tmp_path):
     """A pre-set cancel event must abort processing with a cancelled result."""
+    tmp_path = tmp_path / "inputs"
+    tmp_path.mkdir()
     _make_minimal_input_folder(tmp_path)
     cancel = threading.Event()
     cancel.set()

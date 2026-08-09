@@ -22,7 +22,9 @@ EXTRA_WIDE_COLUMN_WIDTH = 50
 
 # Configuration
 CONFIG_FILE = "gst_tool_config.json"
+CLIENT_MASTER_FILE = "clients.xlsx"
 MAX_COMPARISON_FILES = 12
+PROCESSING_WORKERS = 4
 
 # Report sheet names
 class SheetNames:

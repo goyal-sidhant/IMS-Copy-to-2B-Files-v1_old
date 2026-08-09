@@ -8,10 +8,13 @@ tk = pytest.importorskip("tkinter")
 
 
 @pytest.fixture
-def app():
+def app(tmp_path):
+    from core.client_master import ClientMaster
     from ui.tkinter_ui.main_window import TkinterApp
 
     application = TkinterApp()
+    # Keep the client-master template out of the real app folder during tests
+    application.processor.client_master = ClientMaster(tmp_path / "clients.xlsx")
     try:
         application.create_main_window()
     except tk.TclError as e:
@@ -27,8 +30,38 @@ def app():
 def test_main_window_builds(app):
     assert app.root is not None
     for key in ('process_btn', 'browse_btn', 'select_files_btn',
+                'remove_comp_btn', 'clear_comp_btn',
                 'progress_bar', 'progress_label'):
         assert key in app.widgets
+    assert 'force_reprocess' in app.variables
+    assert app.get_input_values()['force_reprocess'] is False
+
+
+def test_results_dialog_builds_with_client_rows(app):
+    from pathlib import Path
+    from core.models import ProcessingResult, SummaryData, ClientInfo
+    from ui.tkinter_ui.dialogs import ProcessingResultsDialog
+
+    result = ProcessingResult(
+        success=True, message="ok", output_path=Path("out"),
+        details={
+            'summary': SummaryData(files_processed=1, files_with_errors=1),
+            'report_path': Path("out/report.xlsx"),
+            'client_data': [
+                ClientInfo(name="Alpha", state="Delhi", has_gstr2b=True,
+                           has_ims=True, status="merged", issue_type="None",
+                           output_file=Path("out/a.xlsx")),
+                ClientInfo(name="Beta", state="Delhi", has_gstr2b=True,
+                           has_ims=False, status="failed", issue_type="Error"),
+            ],
+            'failed_comparison_files': ["old.xlsx"],
+        },
+    )
+    dialog = ProcessingResultsDialog(app.root, result)
+    rows = dialog.tree.get_children()
+    assert len(rows) == 2
+    assert dialog.tree.item(rows[0])['values'][0] == "Alpha"
+    dialog.dialog.destroy()
 
 
 def test_processing_state_disables_buttons(app):

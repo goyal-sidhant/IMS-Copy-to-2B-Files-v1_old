@@ -1,6 +1,8 @@
 # core/report_generator.py
 """Report generation for GST automation tool."""
 
+import json
+from dataclasses import asdict
 from pathlib import Path
 from typing import List, Dict, Any
 from collections import Counter, defaultdict
@@ -57,6 +59,37 @@ class ReportGenerator:
         
         # Save workbook
         wb.save(report_path)
+
+        # Write the machine-readable sidecar so future comparisons read exact
+        # numbers instead of re-interpreting the Excel layout
+        self._write_manifest(report_path, report_data)
+
+    def _write_manifest(self, report_path: Path, report_data: ReportData) -> None:
+        """Write run.json next to the report. Failure is non-fatal."""
+        manifest = {
+            'schema_version': 1,
+            'period': report_data.month_year,
+            'generated_at': report_data.processing_timestamp.isoformat(),
+            'summary': asdict(report_data.summary),
+            'clients': [
+                {
+                    'name': c.name,
+                    'state': c.state,
+                    'has_gstr2b': c.has_gstr2b,
+                    'has_ims': c.has_ims,
+                    'status': c.status,
+                    'issue_type': c.issue_type,
+                }
+                for c in report_data.client_data
+            ],
+            'extra_files': list(report_data.extra_files),
+        }
+        try:
+            manifest_path = Path(report_path).with_suffix('.json')
+            manifest_path.write_text(
+                json.dumps(manifest, indent=1), encoding='utf-8')
+        except Exception:
+            pass  # the Excel report is the primary artifact
     
     @staticmethod
     def _period_sort_key(data: Dict[str, Any]) -> tuple:

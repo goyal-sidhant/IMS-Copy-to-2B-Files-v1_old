@@ -10,9 +10,10 @@ from utils.file_utils import check_file_month, extract_client_info, find_extra_f
 
 class FileValidator:
     """Handles file validation operations."""
-    
-    def validate_files(self, input_path: Path, month: str, year: str, 
-                      total_clients: int = 0, not_generated: int = 0) -> ValidationResult:
+
+    def validate_files(self, input_path: Path, month: str, year: str,
+                      total_clients: int = 0, not_generated: int = 0,
+                      client_master=None) -> ValidationResult:
         """Validate files and return validation result."""
         if not input_path.exists():
             return ValidationResult(
@@ -49,6 +50,14 @@ class FileValidator:
         # Check for potential issues
         issues = []
         warnings = []
+
+        # An input folder with nothing to process is almost always a wrong
+        # selection or archived inputs — refuse rather than produce an empty
+        # run (which would supersede the month's existing deliverables)
+        if not gstr_clients and not ims_clients:
+            issues.append(
+                f"No GSTR-2B or ImsReco files found for {month} {year} in this folder"
+            )
         
         # Check file counts only when the user actually provided a total
         if total_clients > 0:
@@ -72,6 +81,30 @@ class FileValidator:
         # Check for extra files
         if extra_files:
             warnings.append(f"{len(extra_files)} extra files found that won't be processed")
+
+        # Named checks against the client master, when one is maintained.
+        # (IMS-only clients are NOT flagged as missing GSTR-2B — the tool
+        # creates their GSTR-2B automatically.)
+        if client_master is not None and client_master.exists():
+            # One snapshot for both key sets — separate reads could tear if
+            # the register is being saved in Excel at this moment
+            register_records = client_master.records()
+            registered = {r.key for r in register_records if r.active}
+            all_registered = {r.key for r in register_records}
+            if all_registered:
+                found = gstr_clients | ims_clients
+                missing = sorted(registered - found)
+                if missing:
+                    warnings.append(
+                        "No files found for registered clients: " + ", ".join(missing))
+                unknown = sorted(found - all_registered)
+                if unknown:
+                    warnings.append(
+                        "Files found for clients not in the register: " + ", ".join(unknown))
+                deactivated = sorted((found & all_registered) - registered)
+                if deactivated:
+                    warnings.append(
+                        "Files found for deactivated clients: " + ", ".join(deactivated))
         
         file_counts = {
             'gstr2b_files': len(gstr_clients),

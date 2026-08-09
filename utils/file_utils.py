@@ -84,10 +84,13 @@ def get_best_file(files: List[Path]) -> Optional[Path]:
     # If no duplicates with numbers in brackets, return the original file
     return files[0]
 
-def create_output_folders(parent_dir: Path, month_year: str, timestamp: str) -> Tuple[Path, Path, Path]:
-    """Create output folder structure."""
-    # Main output folder in parent directory
-    output_main_folder = parent_dir / f"GSTR-2B with IMS {month_year}_{timestamp}"
+def create_output_folders(parent_dir: Path, month_year: str) -> Tuple[Path, Path, Path]:
+    """Create (or reuse) the stable per-month output folder structure.
+
+    One folder per month — re-runs write into the same place, which is what
+    makes incremental skipping possible. Reports inside carry timestamps.
+    """
+    output_main_folder = parent_dir / f"GSTR-2B with IMS {month_year}"
     output_main_folder.mkdir(exist_ok=True)
     
     # Create subfolders

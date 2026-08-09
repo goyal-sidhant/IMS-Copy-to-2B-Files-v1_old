@@ -1,16 +1,20 @@
 # core/file_processor.py
 """Main file processing logic for GST automation tool."""
 
+import json
+import os
 import shutil
 import datetime
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import List, Dict, Callable, Optional, Tuple, Any
 
 from core.models import (
-    ProcessingResult, ValidationResult, ClientInfo, 
+    ProcessingResult, ValidationResult, ClientInfo,
     SummaryData, ReportData, ComparisonData
 )
+from core.client_master import ClientMaster
 from core.excel_handler import ExcelHandler
 from core.validators import FileValidator
 from core.analyzer import DataAnalyzer
@@ -20,45 +24,66 @@ from utils.file_utils import (
     get_best_file, create_output_folders, organize_files_by_client,
     get_unique_clients
 )
-from utils.constants import StatusType, ErrorCode
+from utils.constants import (
+    StatusType, ErrorCode, CLIENT_MASTER_FILE, PROCESSING_WORKERS
+)
+from utils.logger import get_logger
+
+logger = get_logger("processor")
+
+APP_DIR = Path(__file__).resolve().parent.parent
 
 class FileProcessor:
     """Main processor for GST files."""
-    
-    def __init__(self):
+
+    def __init__(self, client_master_path: Optional[Path] = None):
         self.excel_handler = ExcelHandler()
         self.validator = FileValidator()
         self.analyzer = DataAnalyzer()
         self.report_generator = ReportGenerator()
+        self.client_master = ClientMaster(
+            client_master_path or (APP_DIR / CLIENT_MASTER_FILE))
     
     def process_files(self, input_path: str, month: str, year: str,
                      total_clients: int = 0, not_generated: int = 0,
                      comparison_files: List[str] = None,
                      progress_callback: Callable = None,
-                     cancel_event: Optional[threading.Event] = None) -> ProcessingResult:
+                     cancel_event: Optional[threading.Event] = None,
+                     force_reprocess: bool = False) -> ProcessingResult:
         """Main processing function."""
         try:
             input_path = Path(input_path)
-            
+            logger.info("Run started: %s %s, folder=%s, force=%s",
+                        month, year, input_path, force_reprocess)
+
             # Validate input
             validation_result = self.validator.validate_files(
-                input_path, month, year, total_clients, not_generated
+                input_path, month, year, total_clients, not_generated,
+                client_master=self.client_master
             )
-            
+
             if not validation_result.is_valid:
                 return ProcessingResult(
                     success=False,
                     message=validation_result.error_message
                 )
-            
+
             # Setup
             month_year = f"{month} {year}"
             timestamp = datetime.datetime.now().strftime("%d%m%Y_%H%M%S")
-            
-            # Create output folders
+
+            # Create (or reuse) the stable per-month output folder
             output_main_folder, processed_folder, created_folder = create_output_folders(
-                input_path.parent, month_year, timestamp
+                input_path.parent, month_year
             )
+
+            # Clear temp leftovers from any crashed earlier run
+            for folder in (processed_folder, created_folder):
+                for stray in folder.glob("*.tmp"):
+                    try:
+                        stray.unlink()
+                    except OSError:
+                        pass
             
             # Report file path
             report_path = output_main_folder / f"GSTR-2B Processing Report {month_year}_{timestamp}.xlsx"
@@ -89,31 +114,76 @@ class FileProcessor:
                 extra_files_count=len(extra_files)
             )
             
-            total_operations = len(all_clients)
-            
-            for i, client_key in enumerate(sorted(all_clients)):
-                if cancel_event is not None and cancel_event.is_set():
-                    return ProcessingResult(
-                        success=False,
-                        message="Processing cancelled by user",
-                        error_code="cancelled"
-                    )
+            sorted_clients = sorted(all_clients)
+            total_operations = len(sorted_clients)
+            results_by_index: Dict[int, ClientInfo] = {}
+            completed = 0
+            cancelled = False
+            prior_state = self._load_state(output_main_folder)
 
-                # Update progress
-                if progress_callback:
-                    progress_callback(i + 1, total_operations, f"Processing: {client_key}")
-                
-                # Process single client
-                client_result = self._process_single_client(
-                    client_key, gstr_client_files, ims_client_files,
-                    processed_folder, created_folder, month, year, template_file
+            # Each client's work is independent file I/O — process in parallel
+            with ThreadPoolExecutor(max_workers=PROCESSING_WORKERS) as executor:
+                futures = {}
+                for i, client_key in enumerate(sorted_clients):
+                    if cancel_event is not None and cancel_event.is_set():
+                        cancelled = True
+                        break
+                    futures[executor.submit(
+                        self._process_single_client,
+                        client_key, gstr_client_files, ims_client_files,
+                        processed_folder, created_folder, month, year,
+                        template_file, force_reprocess, prior_state
+                    )] = (i, client_key)
+
+                for future in as_completed(futures):
+                    if future.cancelled():
+                        continue  # dropped from the queue after a cancel
+                    i, client_key = futures[future]
+                    results_by_index[i] = future.result()
+                    completed += 1
+                    if progress_callback:
+                        progress_callback(completed, total_operations,
+                                          f"Completed: {client_key}")
+                    if cancel_event is not None and cancel_event.is_set():
+                        cancelled = True
+                        # Let already-running clients finish; drop the queue
+                        for pending in futures:
+                            pending.cancel()
+
+            # Record what was completed successfully, so the next run can
+            # skip exactly those clients (and only those)
+            new_state = dict(prior_state) if cancelled else {}
+            for client_result in results_by_index.values():
+                if (client_result.issue_type != StatusType.ERROR.value
+                        and client_result.state_fingerprint is not None
+                        and client_result.output_file is not None
+                        and client_result.output_file.exists()):
+                    key = f"{client_result.name}-{client_result.state}"
+                    new_state[key] = {
+                        'inputs': client_result.state_fingerprint,
+                        'output': client_result.output_file.name,
+                    }
+            self._save_state(output_main_folder, new_state)
+
+            if cancelled:
+                logger.info("Run cancelled by user after %d/%d clients",
+                            completed, total_operations)
+                return ProcessingResult(
+                    success=False,
+                    message="Processing cancelled by user",
+                    error_code="cancelled"
                 )
-                
-                # Update summary
+
+            # Deterministic report order regardless of completion order
+            for i in sorted(results_by_index):
+                client_result = results_by_index[i]
                 self._update_summary(summary_data, client_result)
-                
-                # Add to report
                 report_data.append(client_result)
+
+            # Move outputs that no longer correspond to any current client or
+            # chosen input file out of the deliverable folders
+            self._reconcile_output_folders(
+                (processed_folder, created_folder), report_data, prior_state)
             
             if cancel_event is not None and cancel_event.is_set():
                 return ProcessingResult(
@@ -150,7 +220,8 @@ class FileProcessor:
                     'summary': summary_data,
                     'report_path': report_path,
                     'comparison_periods': len(comparison_data),
-                    'failed_comparison_files': failed_comparison_files
+                    'failed_comparison_files': failed_comparison_files,
+                    'client_data': report_data
                 }
             )
             
@@ -161,37 +232,93 @@ class FileProcessor:
                 error_code="general_error"
             )
     
-    def _process_single_client(self, client_key: str, 
+    STATE_FILE = ".processing_state.json"
+    SKIP_STATUS = "Skipped — output already up to date from a previous run"
+
+    @staticmethod
+    def _fingerprint(inputs: List[Path]) -> List[List]:
+        """Identity of an input set: sorted (name, size, mtime_ns) triples.
+
+        Comparing fingerprints (not output mtimes) means a changed, replaced,
+        or newly arrived input always triggers reprocessing — even when file
+        timestamps are preserved by OneDrive/zip/copy tools."""
+        return [[p.name, p.stat().st_size, p.stat().st_mtime_ns]
+                for p in sorted(inputs)]
+
+    def _load_state(self, output_main_folder: Path) -> Dict[str, Any]:
+        """Completion records of previous runs for this month."""
+        state_path = output_main_folder / self.STATE_FILE
+        try:
+            if state_path.exists():
+                state = json.loads(state_path.read_text(encoding="utf-8"))
+                if isinstance(state, dict):
+                    return state
+                logger.warning("Ignoring non-dict state file %s", state_path)
+        except Exception as e:
+            logger.warning("Ignoring unreadable state file %s: %s", state_path, e)
+        return {}
+
+    def _save_state(self, output_main_folder: Path, state: Dict[str, Any]) -> None:
+        state_path = output_main_folder / self.STATE_FILE
+        tmp_path = state_path.with_name(state_path.name + ".tmp")
+        try:
+            tmp_path.write_text(json.dumps(state, indent=1), encoding="utf-8")
+            os.replace(tmp_path, state_path)
+        except Exception as e:
+            logger.warning("Could not save processing state: %s", e)
+
+    @staticmethod
+    def _matches_state(client_key: str, fingerprint: List[List],
+                       output_file: Path, prior_state: Dict[str, Any]) -> bool:
+        entry = prior_state.get(client_key)
+        return (entry is not None
+                and entry.get('inputs') == fingerprint
+                and entry.get('output') == output_file.name
+                and output_file.exists())
+
+    def _process_single_client(self, client_key: str,
                               gstr_client_files: Dict[str, List[Path]],
                               ims_client_files: Dict[str, Path],
                               processed_folder: Path, created_folder: Path,
-                              month: str, year: str, 
-                              template_file: Optional[Path]) -> ClientInfo:
+                              month: str, year: str,
+                              template_file: Optional[Path],
+                              force_reprocess: bool = False,
+                              prior_state: Optional[Dict[str, Any]] = None) -> ClientInfo:
         """Process a single client's files."""
         # State never contains '-', but client names can (e.g. "A-One Traders"),
         # so split from the right.
         client_name, state = client_key.rsplit("-", 1)
         has_gstr = client_key in gstr_client_files
         has_ims = client_key in ims_client_files
-        
+        prior_state = prior_state or {}
+
         client_info = ClientInfo(
             name=client_name,
             state=state,
             has_gstr2b=has_gstr,
             has_ims=has_ims
         )
-        
+
         try:
             if has_gstr and has_ims:
                 # Normal processing: merge IMS into GSTR2B
                 gstr_file = get_best_file(gstr_client_files[client_key])
                 ims_file = ims_client_files[client_key]
                 output_file = processed_folder / gstr_file.name
-                
+                client_info.output_file = output_file
+                fingerprint = self._fingerprint([gstr_file, ims_file])
+                client_info.state_fingerprint = fingerprint
+
+                if not force_reprocess and self._matches_state(
+                        client_key, fingerprint, output_file, prior_state):
+                    client_info.status = self.SKIP_STATUS
+                    client_info.issue_type = StatusType.NONE.value
+                    return client_info
+
                 result = self.excel_handler.merge_ims_into_gstr2b(
                     gstr_file, ims_file, output_file
                 )
-                
+
                 if result.success:
                     client_info.status = result.message
                     client_info.issue_type = StatusType.NONE.value
@@ -199,14 +326,26 @@ class FileProcessor:
                     client_info.status = result.message
                     client_info.issue_type = StatusType.ERROR.value
                     client_info.error_code = result.error_code
-                    
+                    logger.error("Merge failed for %s: %s", client_key, result.message)
+
             elif has_ims and not has_gstr:
                 # Create GSTR2B from IMS
                 ims_file = ims_client_files[client_key]
+                output_file = created_folder / f"GSTR2B-{client_name}-{state}-{month} {year}.xlsx"
+                client_info.output_file = output_file
+                fingerprint = self._fingerprint([ims_file])
+                client_info.state_fingerprint = fingerprint
+
+                if not force_reprocess and self._matches_state(
+                        client_key, fingerprint, output_file, prior_state):
+                    client_info.status = self.SKIP_STATUS
+                    client_info.issue_type = StatusType.CREATED.value
+                    return client_info
+
                 result = self.excel_handler.create_gstr2b_from_ims(
                     ims_file, created_folder, month, year, template_file
                 )
-                
+
                 if result.success:
                     client_info.status = result.message
                     client_info.issue_type = StatusType.CREATED.value
@@ -214,22 +353,92 @@ class FileProcessor:
                     client_info.status = result.message
                     client_info.issue_type = StatusType.ERROR.value
                     client_info.error_code = result.error_code
-                    
+                    logger.error("Creation failed for %s: %s", client_key, result.message)
+
             elif has_gstr and not has_ims:
                 # GSTR2B exists but no IMS
                 gstr_file = get_best_file(gstr_client_files[client_key])
-                shutil.copy2(gstr_file, processed_folder / gstr_file.name)
-                client_info.status = "GSTR-2B processed without IMS (IMS Reco file not found)"
+                output_file = processed_folder / gstr_file.name
+                client_info.output_file = output_file
                 client_info.issue_type = StatusType.WARNING.value
                 client_info.error_code = ErrorCode.FILE_NOT_FOUND.value
-                
+                fingerprint = self._fingerprint([gstr_file])
+                client_info.state_fingerprint = fingerprint
+
+                if not force_reprocess and self._matches_state(
+                        client_key, fingerprint, output_file, prior_state):
+                    client_info.status = self.SKIP_STATUS
+                    return client_info
+
+                # Copy via temp-then-rename so an interrupted copy can't leave
+                # a partial file at the deliverable path
+                tmp_file = output_file.with_name(
+                    f"{output_file.name}.{os.getpid()}-{threading.get_ident()}.tmp")
+                try:
+                    shutil.copy2(gstr_file, tmp_file)
+                    os.replace(tmp_file, output_file)
+                finally:
+                    if tmp_file.exists():
+                        try:
+                            tmp_file.unlink()
+                        except OSError:
+                            pass
+                client_info.status = "GSTR-2B processed without IMS (IMS Reco file not found)"
+
         except Exception as e:
             client_info.status = f"Processing Error: {str(e)}"
             client_info.issue_type = StatusType.ERROR.value
             client_info.error_code = ErrorCode.GENERAL_ERROR.value
-        
+            logger.exception("Unexpected error processing %s", client_key)
+
         return client_info
     
+    @staticmethod
+    def _reconcile_output_folders(folders: Tuple[Path, ...],
+                                  report_clients: List[ClientInfo],
+                                  prior_state: Dict[str, Any]) -> None:
+        """Keep the deliverable folders in sync with the current report.
+
+        Outputs from earlier runs whose client or chosen input has changed
+        (superseded '(N)' downloads, renamed/removed clients) are moved into a
+        'Superseded' subfolder instead of silently lingering as current.
+
+        A client whose processing FAILED this run keeps every prior output —
+        a failed rebuild must never remove the last good deliverable."""
+        expected = {folder: set() for folder in folders}
+        for client in report_clients:
+            if client.output_file is not None:
+                parent = Path(client.output_file).parent
+                if parent in expected:
+                    expected[parent].add(Path(client.output_file).name)
+            if client.issue_type == StatusType.ERROR.value:
+                # Protect the previous run's output (any folder) for this client
+                prior_entry = prior_state.get(f"{client.name}-{client.state}")
+                if prior_entry and prior_entry.get('output'):
+                    for folder in expected:
+                        expected[folder].add(prior_entry['output'])
+
+        for folder, names in expected.items():
+            if not folder.exists():
+                continue
+            for file in folder.glob("*.xlsx"):
+                if file.name in names:
+                    continue
+                try:
+                    superseded_folder = folder / "Superseded"
+                    superseded_folder.mkdir(exist_ok=True)
+                    destination = superseded_folder / file.name
+                    generation = 1
+                    while destination.exists():
+                        generation += 1
+                        destination = superseded_folder / (
+                            f"{file.stem} (superseded {generation}){file.suffix}")
+                    os.replace(file, destination)
+                    logger.info("Moved superseded output to %s", destination)
+                except OSError as e:
+                    logger.warning("Could not move superseded file %s: %s",
+                                   file, e)
+
     def _update_summary(self, summary: SummaryData, client: ClientInfo) -> None:
         """Update summary data based on client processing result."""
         if client.has_gstr2b and client.has_ims:
@@ -315,7 +524,8 @@ class FileProcessor:
                            total_clients: int = 0, not_generated: int = 0) -> ValidationResult:
         """Validate and preview files before processing."""
         return self.validator.validate_files(
-            Path(input_path), month, year, total_clients, not_generated
+            Path(input_path), month, year, total_clients, not_generated,
+            client_master=self.client_master
         )
     
     def auto_detect_folder_info(self, folder_path: str) -> Tuple[Optional[str], Optional[str], Optional[int]]:

@@ -1,19 +1,75 @@
 # core/analyzer.py
 """Data analysis operations for GST automation tool."""
 
+import json
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 from collections import defaultdict, Counter
 from openpyxl import load_workbook
 
-from core.models import ComparisonData, EfficiencyMetrics, SummaryData
+from core.models import ClientInfo, ComparisonData, EfficiencyMetrics, SummaryData
 from utils.file_utils import extract_month_year_from_report
 from utils.date_utils import month_to_number
+from utils.logger import get_logger
+
+logger = get_logger("analyzer")
 
 class DataAnalyzer:
     """Handles data analysis and comparison operations."""
     
     def parse_historical_report(self, file_path: Path) -> Optional[ComparisonData]:
+        """Parse a historical report: prefer the run.json sidecar (exact
+        numbers written at generation time), fall back to Excel parsing."""
+        manifest_data = self._parse_manifest(Path(file_path))
+        if manifest_data is not None:
+            return manifest_data
+        return self._parse_report_excel(Path(file_path))
+
+    def _parse_manifest(self, file_path: Path) -> Optional[ComparisonData]:
+        """Build ComparisonData from the report's JSON sidecar, if usable."""
+        manifest_path = file_path.with_suffix('.json')
+        if not manifest_path.exists():
+            return None
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+            period = manifest['period']
+            month, year = (period.split() + ['', ''])[:2]
+
+            summary_fields = {
+                key: int(value)
+                for key, value in manifest.get('summary', {}).items()
+                if key in SummaryData.__dataclass_fields__
+            }
+            summary = SummaryData(**summary_fields)
+
+            clients = [
+                ClientInfo(
+                    name=str(c.get('name', '')),
+                    state=str(c.get('state', '')),
+                    has_gstr2b=bool(c.get('has_gstr2b')),
+                    has_ims=bool(c.get('has_ims')),
+                    status=str(c.get('status', '')),
+                    issue_type=str(c.get('issue_type', 'None')),
+                )
+                for c in manifest.get('clients', [])
+            ]
+            error_patterns = [c.issue_type for c in clients
+                              if c.issue_type not in ('None', 'Created')]
+
+            return ComparisonData(
+                month=month,
+                year=year,
+                period=period,
+                file_path=str(file_path),
+                metrics=summary,
+                clients=clients,
+                error_patterns=error_patterns,
+            )
+        except Exception as e:
+            logger.warning("Ignoring unusable manifest %s: %s", manifest_path, e)
+            return None
+
+    def _parse_report_excel(self, file_path: Path) -> Optional[ComparisonData]:
         """Parse a historical Excel report and extract key metrics."""
         try:
             wb = load_workbook(file_path, data_only=True)
@@ -105,7 +161,7 @@ class DataAnalyzer:
             )
             
         except Exception as e:
-            print(f"Error parsing {file_path}: {e}")
+            logger.warning("Could not parse comparison report %s: %s", file_path, e)
             return None
     
     def calculate_efficiency_metrics(self, comparison_data: List[ComparisonData]) -> List[EfficiencyMetrics]:

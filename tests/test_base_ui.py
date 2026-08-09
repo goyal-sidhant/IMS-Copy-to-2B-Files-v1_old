@@ -43,6 +43,27 @@ def test_process_files_ignored_while_already_processing():
     assert ui.errors == []
 
 
+def test_add_comparison_files_dedupes_and_caps():
+    ui = FakeUI()
+    ui.add_comparison_files(["a.xlsx", "b.xlsx"])
+    ui.add_comparison_files(["b.xlsx", "c.xlsx"])
+    assert ui.comparison_files == ["a.xlsx", "b.xlsx", "c.xlsx"]
+
+    ui.add_comparison_files([f"f{i}.xlsx" for i in range(15)])
+    assert len(ui.comparison_files) == 12  # MAX_COMPARISON_FILES
+
+
+def test_remove_and_clear_comparison_files():
+    ui = FakeUI()
+    ui.add_comparison_files(["a.xlsx", "b.xlsx", "c.xlsx"])
+    ui.remove_comparison_file(1)
+    assert ui.comparison_files == ["a.xlsx", "c.xlsx"]
+    ui.remove_comparison_file(99)  # out of range: no-op, no crash
+    assert ui.comparison_files == ["a.xlsx", "c.xlsx"]
+    ui.clear_comparison_files()
+    assert ui.comparison_files == []
+
+
 def test_completion_message_lists_failed_comparison_files():
     ui = FakeUI()
     result = ProcessingResult(

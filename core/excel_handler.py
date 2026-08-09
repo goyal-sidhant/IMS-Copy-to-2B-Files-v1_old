@@ -2,6 +2,8 @@
 """Excel handling operations for GST automation tool."""
 
 import datetime
+import os
+import threading
 from pathlib import Path
 from typing import Optional, Tuple, Any
 from copy import copy
@@ -14,7 +16,24 @@ from utils.file_utils import extract_client_info
 
 class ExcelHandler:
     """Handles Excel file operations."""
-    
+
+    @staticmethod
+    def save_workbook_atomic(workbook: Workbook, output_path: Path) -> None:
+        """Save via temp-file-then-rename so an interrupted or failed save can
+        never leave a truncated file at the final path. The temp name is
+        unique per process/thread so concurrent writers cannot collide."""
+        tmp_path = output_path.with_name(
+            f"{output_path.name}.{os.getpid()}-{threading.get_ident()}.tmp")
+        try:
+            workbook.save(tmp_path)
+            os.replace(tmp_path, output_path)
+        finally:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+
     def copy_sheet_with_formatting(self, source_wb: Workbook, source_sheet_name: str,
                                    target_wb: Workbook, target_sheet_name: str) -> Any:
         """Copy a worksheet from one workbook to another, preserving all formatting."""
@@ -158,7 +177,7 @@ class ExcelHandler:
             self._populate_overview_sheet(new_wb, ims_wb, client_name, month, year)
             
             # Save the new file
-            new_wb.save(output_path)
+            self.save_workbook_atomic(new_wb, output_path)
             return ProcessingResult(
                 success=True,
                 message="GSTR-2B file created successfully from IMS Reco with populated Overview",
@@ -245,7 +264,7 @@ class ExcelHandler:
             self.copy_sheet_with_formatting(ims_wb, "IMS", gstr_wb, "IMS")
             
             # Save the merged file
-            gstr_wb.save(output_file)
+            self.save_workbook_atomic(gstr_wb, output_file)
             
             return ProcessingResult(
                 success=True,

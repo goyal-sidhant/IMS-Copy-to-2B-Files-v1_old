@@ -159,6 +159,7 @@ class BaseUI(ABC):
             self.set_processing_state(True)
 
             cancel_event = self._cancel_event
+            force_reprocess = bool(values.get('force_reprocess', False))
 
             def work():
                 return self.processor.process_files(
@@ -169,7 +170,8 @@ class BaseUI(ABC):
                     int(values['not_generated']) if values['not_generated'] else 0,
                     self.comparison_files,
                     self.show_progress,
-                    cancel_event
+                    cancel_event,
+                    force_reprocess
                 )
 
             self._saved_values = values
@@ -203,18 +205,20 @@ class BaseUI(ABC):
             })
             self.config.save()
 
-            # Show completion message
-            summary = result.details.get('summary')
-            message = self._format_completion_message(result, summary)
-            self.show_info("Processing Complete", message)
-
-            # Open output folder
-            self._open_output_folder(result.output_path)
+            # Show results (UI implementations may show a richer view)
+            self.show_results(result)
         elif result.error_code == "cancelled":
             self.show_warning("Processing Cancelled", result.message)
         else:
             self.show_error("Processing Error", result.message)
     
+    def show_results(self, result) -> None:
+        """Present a completed run. Default: summary dialog + open folder."""
+        summary = result.details.get('summary')
+        message = self._format_completion_message(result, summary)
+        self.show_info("Processing Complete", message)
+        self._open_output_folder(result.output_path)
+
     def _format_preview(self, validation_result) -> str:
         """Format validation result for preview display."""
         values = self.get_input_values()
@@ -296,29 +300,48 @@ class BaseUI(ABC):
                     f"Please verify and adjust if needed."
                 )
     
+    def add_comparison_files(self, files: List[str]) -> None:
+        """Append files to the comparison list (deduplicated, capped)."""
+        merged = list(self.comparison_files)
+        for file_path in files:
+            if file_path not in merged:
+                merged.append(file_path)
+        if len(merged) > MAX_COMPARISON_FILES:
+            self.show_warning(
+                "Too Many Files",
+                f"Maximum {MAX_COMPARISON_FILES} comparison files allowed. "
+                f"Keeping the first {MAX_COMPARISON_FILES}."
+            )
+            merged = merged[:MAX_COMPARISON_FILES]
+        self.comparison_files = merged
+        self._remember_comparison_files()
+
+    def remove_comparison_file(self, index: int) -> None:
+        """Remove one file from the comparison list by position."""
+        if 0 <= index < len(self.comparison_files):
+            del self.comparison_files[index]
+            self._remember_comparison_files()
+
+    def clear_comparison_files(self) -> None:
+        """Empty the comparison list."""
+        self.comparison_files = []
+        self._remember_comparison_files()
+
+    def _remember_comparison_files(self) -> None:
+        """Track the list in config; written to disk on quit/successful run."""
+        self.config.last_comparison_files = self.comparison_files
+
+    def _update_comparison_list(self, files: List[str]) -> None:
+        """Refresh the comparison list display. UI implementations override."""
+        pass
+
     def select_comparison_files_handler(self) -> None:
-        """Handle selection of comparison files."""
+        """Handle adding comparison files via the file dialog."""
         files = self.select_files(
             "Select Previous GST Reports for Comparison",
             [("Excel files", "*.xlsx"), ("All files", "*.*")]
         )
-        
+
         if files:
-            if len(files) > MAX_COMPARISON_FILES:
-                self.show_warning(
-                    "Too Many Files",
-                    f"Maximum {MAX_COMPARISON_FILES} files allowed. "
-                    f"Using first {MAX_COMPARISON_FILES} files."
-                )
-                files = files[:MAX_COMPARISON_FILES]
-            
-            self.comparison_files = files
-            
-            # Update UI to show selected files
-            self._update_comparison_list(files)
-            
-            self.show_info(
-                "Files Selected", 
-                f"Selected {len(files)} report files for comparison.\n"
-                f"Ready for comparative analysis!"
-            )
+            self.add_comparison_files(files)
+            self._update_comparison_list(self.comparison_files)

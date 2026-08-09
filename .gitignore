@@ -77,3 +77,5 @@ Desktop.ini
 *.iqy
 *.dqy
 *.xlquery
+# Client register and app logs (local data, not code)
+clients.xlsx

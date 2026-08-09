@@ -11,7 +11,9 @@ from typing import Callable, List, Optional, Tuple
 
 from ui.base_ui import BaseUI
 from ui.tkinter_ui.widgets import create_labeled_frame, create_button
+from ui.tkinter_ui.dialogs import ProcessingResultsDialog
 from utils.constants import FINANCIAL_YEAR_MONTHS, YEARS_RANGE
+from utils.logger import get_log_file
 
 class TkinterApp(BaseUI):
     """Tkinter implementation of the GST automation tool."""
@@ -57,6 +59,9 @@ class TkinterApp(BaseUI):
 
         # Center window
         self._center_window()
+
+        # Create the client register template on first launch
+        self.processor.client_master.ensure_template()
 
         # Start draining worker-thread events
         self.root.after(100, self._poll_worker_queue)
@@ -164,6 +169,14 @@ class TkinterApp(BaseUI):
         expected_count_label = ttk.Label(count_frame, textvariable=self.variables['expected_count'])
         expected_count_label.grid(row=1, column=1, padx=5, pady=5, sticky="w")
         
+        # Force reprocess toggle (incremental re-runs skip up-to-date outputs)
+        self.variables['force_reprocess'] = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            count_frame,
+            text="Force reprocess all (ignore up-to-date outputs from earlier runs)",
+            variable=self.variables['force_reprocess']
+        ).grid(row=2, column=0, columnspan=4, padx=5, pady=5, sticky="w")
+
         # Bind update function
         self.widgets['total_clients_entry'].bind("<KeyRelease>", self._update_expected_count)
         self.widgets['not_generated_entry'].bind("<KeyRelease>", self._update_expected_count)
@@ -213,19 +226,45 @@ class TkinterApp(BaseUI):
         )
         comparison_frame.pack(fill=tk.X, pady=10)
         
-        # Select files button
+        # List management buttons
+        button_row = ttk.Frame(comparison_frame)
+        button_row.pack(pady=5)
+
         select_files_btn = create_button(
-            comparison_frame,
-            "📊 Select Previous Reports for Comparison",
-            self.select_comparison_files_handler
+            button_row, "➕ Add Reports", self.select_comparison_files_handler
         )
-        select_files_btn.pack(pady=5)
+        select_files_btn.pack(side=tk.LEFT, padx=5)
         self.widgets['select_files_btn'] = select_files_btn
-        
+
+        remove_btn = create_button(
+            button_row, "➖ Remove Selected", self._remove_selected_comparison
+        )
+        remove_btn.pack(side=tk.LEFT, padx=5)
+        self.widgets['remove_comp_btn'] = remove_btn
+
+        clear_btn = create_button(
+            button_row, "🗑 Clear All", self._clear_comparison
+        )
+        clear_btn.pack(side=tk.LEFT, padx=5)
+        self.widgets['clear_comp_btn'] = clear_btn
+
         # Listbox for selected files
         ttk.Label(comparison_frame, text="Selected Reports:").pack(anchor=tk.W, pady=(10,0))
         self.widgets['comparison_listbox'] = tk.Listbox(comparison_frame, height=4)
         self.widgets['comparison_listbox'].pack(fill=tk.X, pady=5)
+
+    def _remove_selected_comparison(self) -> None:
+        """Remove the highlighted report from the comparison list."""
+        selection = self.widgets['comparison_listbox'].curselection()
+        if not selection:
+            return
+        self.remove_comparison_file(selection[0])
+        self._update_comparison_list(self.comparison_files)
+
+    def _clear_comparison(self) -> None:
+        """Clear the whole comparison list."""
+        self.clear_comparison_files()
+        self._update_comparison_list(self.comparison_files)
     
     def _create_progress_section(self) -> None:
         """Create progress section."""
@@ -235,8 +274,12 @@ class TkinterApp(BaseUI):
         )
         progress_frame.pack(fill=tk.X, pady=10)
         
-        self.widgets['progress_label'] = ttk.Label(progress_frame, text="Ready to process")
-        self.widgets['progress_label'].pack(anchor=tk.W, pady=5)
+        label_row = ttk.Frame(progress_frame)
+        label_row.pack(fill=tk.X, pady=5)
+        self.widgets['progress_label'] = ttk.Label(label_row, text="Ready to process")
+        self.widgets['progress_label'].pack(side=tk.LEFT, anchor=tk.W)
+        ttk.Button(label_row, text="View Log", width=9,
+                   command=self._view_log).pack(side=tk.RIGHT)
         
         self.widgets['progress_bar'] = ttk.Progressbar(
             progress_frame, 
@@ -392,10 +435,28 @@ class TkinterApp(BaseUI):
             except tk.TclError:
                 pass  # window destroyed
 
+    def _view_log(self) -> None:
+        """Open the application log in the default text viewer."""
+        log_file = get_log_file()
+        if log_file.exists():
+            try:
+                import os
+                os.startfile(log_file)
+            except OSError:
+                self.show_error("View Log", f"Could not open log file:\n{log_file}")
+        else:
+            self.show_info("View Log", "No log entries yet.")
+
+    def show_results(self, result) -> None:
+        """Show the per-client results table after a completed run."""
+        dialog = ProcessingResultsDialog(self.root, result, get_log_file())
+        dialog.show()
+
     def set_processing_state(self, processing: bool) -> None:
         """Disable the action buttons while processing so runs can't overlap."""
         state = tk.DISABLED if processing else tk.NORMAL
-        for key in ('process_btn', 'browse_btn', 'select_files_btn'):
+        for key in ('process_btn', 'browse_btn', 'select_files_btn',
+                    'remove_comp_btn', 'clear_comp_btn'):
             widget = self.widgets.get(key)
             if widget is not None:
                 widget.config(state=state)
@@ -454,7 +515,8 @@ class TkinterApp(BaseUI):
             'month': self.variables['month'].get(),
             'year': self.variables['year'].get(),
             'total_clients': self.variables['total_clients'].get(),
-            'not_generated': self.variables['not_generated'].get()
+            'not_generated': self.variables['not_generated'].get(),
+            'force_reprocess': self.variables['force_reprocess'].get()
         }
     
     def set_input_values(self, values: dict) -> None:

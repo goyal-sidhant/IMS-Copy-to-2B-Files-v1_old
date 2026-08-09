@@ -6,6 +6,9 @@ import os
 from typing import Dict, Any, List
 from pathlib import Path
 from utils.constants import CONFIG_FILE
+from utils.logger import get_logger
+
+logger = get_logger("config")
 
 class ConfigManager:
     """Manages application configuration."""
@@ -25,7 +28,7 @@ class ConfigManager:
                 with open(self.config_file, 'r') as f:
                     return json.load(f)
         except Exception as e:
-            print(f"Error loading config: {e}")
+            logger.warning("Error loading config, using defaults: %s", e)
         
         # Return default configuration
         return {
@@ -34,8 +37,7 @@ class ConfigManager:
             "last_year": "",
             "total_clients": "",
             "not_generated": "",
-            "last_comparison_files": [],
-            "ui_preference": "tkinter"
+            "last_comparison_files": []
         }
     
     def save(self) -> bool:
@@ -45,7 +47,7 @@ class ConfigManager:
                 json.dump(self._config, f, indent=2)
             return True
         except Exception as e:
-            print(f"Error saving config: {e}")
+            logger.error("Error saving config: %s", e)
             return False
     
     def get(self, key: str, default: Any = None) -> Any:
@@ -108,10 +110,3 @@ class ConfigManager:
     def last_comparison_files(self, value: List[str]) -> None:
         self.set("last_comparison_files", value)
     
-    @property
-    def ui_preference(self) -> str:
-        return self.get("ui_preference", "tkinter")
-    
-    @ui_preference.setter
-    def ui_preference(self, value: str) -> None:
-        self.set("ui_preference", value)

@@ -16,6 +16,9 @@ class ClientInfo:
     status: str = ""
     issue_type: str = "None"
     error_code: str = ""
+    output_file: Optional[Path] = None
+    # Input-set identity used by incremental re-runs (internal, not reported)
+    state_fingerprint: Optional[List[List]] = None
     
     @property
     def client_key(self) -> str:
